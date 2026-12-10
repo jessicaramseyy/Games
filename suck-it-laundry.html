@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#f6e7c8">
+<title>Suck It, Laundry</title>
+<meta name="claude:search" content="A touch-first arcade game where you drag a growing black hole around a house, swallowing socks, computers, scanners and printers. Flat bright shapes, pop-up jokes, a sink mini-boss and a laundry room final boss. Similar to hole-growing io games.">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #f6e7c8; }
+  body { font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif; color: #2b2340;
+         -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud { position: fixed; left: 0; right: 0; top: 0; padding: max(10px, env(safe-area-inset-top)) 12px 0;
+         display: flex; gap: 10px; align-items: center; pointer-events: none; }
+  .meter { flex: 1; background: rgba(255,255,255,.75); border-radius: 999px; padding: 6px 12px;
+           box-shadow: 0 2px 0 rgba(43,35,64,.15); font-size: 13px; font-weight: 700; }
+  .meter .bar { height: 8px; background: #e6dcf5; border-radius: 99px; margin-top: 4px; overflow: hidden; }
+  .meter .fill { height: 100%; width: 0%; background: #7a5cff; border-radius: 99px; transition: width .25s; }
+  .btn { pointer-events: auto; border: 0; border-radius: 999px; background: #fff; color: #2b2340;
+         font: inherit; font-weight: 800; font-size: 15px; padding: 10px 14px; min-width: 44px; min-height: 44px;
+         box-shadow: 0 3px 0 rgba(43,35,64,.2); cursor: pointer; }
+  .btn:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(43,35,64,.2); }
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+             background: rgba(246,231,200,.88); padding: 24px; text-align: center; }
+  .overlay.hidden { display: none; }
+  .card { background: #fff; border-radius: 22px; padding: 26px 22px; max-width: 360px; width: 100%;
+          box-shadow: 0 6px 0 rgba(43,35,64,.15); }
+  .card h1 { margin: 0 0 6px; font-size: 34px; line-height: 1.05; letter-spacing: -.5px; }
+  .card p { margin: 10px 0; font-size: 16px; line-height: 1.4; }
+  .card .small { font-size: 13px; opacity: .7; }
+  .big { background: #7a5cff; color: #fff; font-size: 19px; padding: 14px 26px; margin-top: 10px; }
+  .banner { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); background: #2b2340; color: #fff;
+            padding: 12px 18px; border-radius: 14px; text-align: center; pointer-events: none; opacity: 0;
+            transition: opacity .3s; width: max-content; max-width: 86vw; }
+  .banner.show { opacity: 1; }
+  .banner b { display: block; font-size: 18px; letter-spacing: .5px; }
+  .banner span { font-size: 14px; opacity: .85; }
+  @media (prefers-reduced-motion: reduce) { .banner, .meter .fill { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Suck It, Laundry game area"></canvas>
+
+<div class="hud">
+  <div class="meter"><span id="goalText">Size 1. Eat socks.</span><div class="bar"><div class="fill" id="fill"></div></div></div>
+  <button class="btn" id="mute" aria-label="Sound is off. Turn sound on">🔇</button>
+</div>
+
+<div class="banner" id="banner"><b id="bannerTitle"></b><span id="bannerSub"></span></div>
+
+<div class="overlay" id="start">
+  <div class="card">
+    <h1>Suck It,<br>Laundry</h1>
+    <p>You are a black hole. The house has it coming.</p>
+    <p><b>Drag anywhere</b> to move.<br>Swallow anything smaller than you.<br>Avoid the sticky toilet. Mostly.</p>
+    <button class="btn big" id="startBtn">Start swallowing</button>
+    <p class="small">Sound is off. Tap 🔇 to turn it on.</p>
+  </div>
+</div>
+
+<div class="overlay hidden" id="win">
+  <div class="card">
+    <h1>Laundry:<br>Done.</h1>
+    <p id="winJoke"></p>
+    <p class="small" id="winStats"></p>
+    <button class="btn big" id="againBtn">Play again</button>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  W = cv.clientWidth || window.innerWidth; H = cv.clientHeight || window.innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize); resize();
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[(Math.random() * a.length) | 0];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ---------- sound (muted by default) ----------
+let muted = true, actx = null;
+function ensureAudio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } if (actx && actx.state === 'suspended') actx.resume(); }
+function tone(f1, f2, dur, type = 'sine', vol = 0.15) {
+  if (muted || !actx) return;
+  const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(Math.max(30, f2), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, freq, vol = 0.25) {
+  if (muted || !actx) return;
+  const n = actx.sampleRate * dur, buf = actx.createBuffer(1, n, actx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const s = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
+  f.type = 'lowpass'; f.frequency.value = freq; g.gain.value = vol;
+  s.buffer = buf; s.connect(f); f.connect(g); g.connect(actx.destination); s.start();
+}
+const sfx = {
+  gulp: s => { tone(500 + 400 / s, 120, 0.25, 'sine', 0.12); setTimeout(() => tone(900, 1300, 0.06, 'triangle', 0.08), 230); },
+  boing: () => tone(220, 520, 0.18, 'square', 0.05),
+  squelch: () => { noise(0.35, 500, 0.35); tone(160, 60, 0.3, 'sawtooth', 0.06); },
+  boss: () => { tone(110, 90, 0.5, 'sawtooth', 0.07); },
+  win: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, f, 0.25, 'triangle', 0.12), i * 140)),
+};
+const muteBtn = document.getElementById('mute');
+muteBtn.addEventListener('click', () => {
+  muted = !muted; if (!muted) { ensureAudio(); tone(660, 880, 0.08, 'triangle', 0.1); }
+  muteBtn.textContent = muted ? '🔇' : '🔊';
+  muteBtn.setAttribute('aria-label', muted ? 'Sound is off. Turn sound on' : 'Sound is on. Turn sound off');
+});
+
+// ---------- content ----------
+const LINES = {
+  sock: ['Bye, sock.', 'Its twin will never know.', 'Gone. Like all the others.', 'One sock fewer. Zero pairs more.', 'Sock: resolved.'],
+  lint: ['Lint, consumed.', 'Fluff: handled.', 'Dust bunny: hopped off.'],
+  toy: ['Ow. Avenged.', 'Stepped on no more.', 'That one had batteries.'],
+  plate: ['Dish: done. Technically.', 'Soaked enough.', 'Fork off.'],
+  computer: ['Have you tried turning it into void?', 'Updates: cancelled.', 'Ctrl+Gone.', 'No more "quick question".'],
+  scanner: ['Scanned. Into nothing.', 'Nobody knew why we had that.', 'Driver not found. Ever again.'],
+  printer: ['Paper jam: cleared. Permanently.', 'PC LOAD LETTER, forever.', 'Out of ink. Out of existence.'],
+  cabinet: ['Filed under: never.', 'Tax documents: gone. (Don\'t.)', 'Paperwork has left the building.'],
+  basket: ['Basket case: closed.', 'The pile has been dealt with.', 'Fold this.'],
+  spring: ['Caught you, bouncy.', 'Boing. Ex-boing.', 'Bonus! Sproing.'],
+  tower: ['TIMBER.', 'Tall order. Delivered.', 'Big snack. Big hole.'],
+  shapeEat: ['Fits now. Smug.', 'Finally.', 'Who\'s too small now?'],
+  reject: ['Nope.', 'Almost.', 'So close it\'s rude.', 'Doesn\'t fit. Like jeans in March.', 'Grow up first.'],
+  toilet: ['SQUELCH.', 'Oh no. It\'s sticky.', 'Mistakes were made.', 'That one fought back.'],
+  bossNo: ['Not yet. Eat more stuff.', 'It laughs at you. Wetly.', 'Too big. Snack first.'],
+  pity: ['The room takes pity on you.', 'Here, have some snacks.'],
+};
+const WIN_JOKES = [
+  'The laundry room is gone. Your socks are finally together, somewhere.',
+  'Laundry done forever. Nobody ask how. Nobody check the event horizon.',
+  'You did not fold a single thing, and yet it is all put away.',
+];
+
+// type: base radius range, draw fn, line key
+const TYPES = {
+  lint:     { r: [4, 6],   lines: 'lint' },
+  sock:     { r: [7, 10],  lines: 'sock' },
+  toy:      { r: [10, 13], lines: 'toy' },
+  plate:    { r: [8, 16],  lines: 'plate' },
+  spring:   { r: [9, 12],  lines: 'spring', bonus: 2.2 },
+  computer: { r: [20, 26], lines: 'computer' },
+  scanner:  { r: [30, 38], lines: 'scanner' },
+  printer:  { r: [46, 58], lines: 'printer' },
+  cabinet:  { r: [68, 82], lines: 'cabinet' },
+  basket:   { r: [40, 64], lines: 'basket' },
+  tower:    { r: [26, 32], lines: 'tower', bonus: 2.6 },
+  shape:    { r: [0, 0],   lines: 'shapeEat' },
+  toilet:   { r: [0, 0],   lines: 'toilet' },
+  sink:     { r: [86, 86], lines: 'plate', boss: 1 },
+  laundry:  { r: [172, 172], lines: 'sock', boss: 2 },
+};
+const NORMAL = ['lint', 'sock', 'toy', 'computer', 'scanner', 'printer', 'cabinet'];
+const SOCK_COLORS = ['#ff7aa8', '#5cc8ff', '#ffd23f', '#7be08a', '#b28dff', '#ff9f5c'];
+const SHAPE_COLORS = ['#b28dff', '#ff7aa8', '#5cc8ff', '#ffb13b'];
+
+// ---------- state ----------
+let bossR = 90, hole, cam, objs, parts, texts, phase, started, won, t0, eaten, lastEat, shake, spawnT, toiletT, pityT, bossSpawnT;
+function reset() {
+  hole = { x: 0, y: 0, r: 18, tr: 18, vx: 0, vy: 0, lookX: 0, lookY: 1, spin: 0, squish: 0 };
+  cam = { x: 0, y: 0, s: 1 };
+  cam.s = targetScale();
+  objs = []; parts = []; texts = [];
+  phase = 0; // 0 = early, 1 = sink present, 2 = sink eaten, final present, 3 = won
+  won = false; eaten = 0; lastEat = 0; shake = 0; spawnT = 0; toiletT = 12; pityT = 0; bossSpawnT = 0;
+  t0 = performance.now();
+  for (let i = 0; i < 26; i++) spawn(true);
+  for (let i = 0; i < 8; i++) spawnType('sock', true, rand(30, 140));
+  updateHud();
+}
+function targetScale() { return Math.min(W, H * 0.75) / Math.max(330, hole.r * 11); }
+function viewHalf() { return { w: W / 2 / cam.s, h: H / 2 / cam.s }; }
+
+function makeObj(type, x, y, r) {
+  const o = { type, x, y, r, rot: rand(-0.4, 0.4), vx: 0, vy: 0, wob: 0, dying: 0, color: pick(SOCK_COLORS),
+              hop: rand(0, 6), shape: (Math.random() * 3) | 0, age: 0, rejectCd: 0, emitT: 2 };
+  if (type === 'shape') o.color = pick(SHAPE_COLORS);
+  if (type === 'tower' || type === 'sink' || type === 'laundry' || type === 'cabinet') o.rot = 0;
+  objs.push(o); return o;
+}
+function spawnPos(inView, minD) {
+  const v = viewHalf();
+  for (let i = 0; i < 12; i++) {
+    let x, y;
+    if (inView) { x = cam.x + rand(-v.w, v.w) * 0.95; y = cam.y + rand(-v.h, v.h) * 0.9; }
+    else { // just outside the view
+      const side = (Math.random() * 4) | 0, m = 1.15 + Math.random() * 0.35;
+      if (side < 2) { x = cam.x + rand(-v.w, v.w) * m; y = cam.y + (side ? 1 : -1) * v.h * m; }
+      else { y = cam.y + rand(-v.h, v.h) * m; x = cam.x + (side === 2 ? 1 : -1) * v.w * m; }
+    }
+    if (Math.hypot(x - hole.x, y - hole.y) > hole.r + (minD || 0)) return { x, y };
+  }
+  return { x: hole.x + v.w, y: hole.y + v.h };
+}
+function spawnType(type, inView, minD, r) {
+  const T = TYPES[type], p = spawnPos(inView, minD || 20);
+  return makeObj(type, p.x, p.y, r || rand(T.r[0], T.r[1]));
+}
+function spawn(inView) {
+  const hr = hole.tr, roll = Math.random();
+  if (roll < 0.11) { // almost-fits shape
+    return spawnType('shape', inView, 30, hr * rand(1.08, 1.3));
+  }
+  if (roll < 0.17 && hr < 70) return spawnType('spring', inView, 40, Math.max(rand(9, 12), hr * rand(0.35, 0.6)));
+  if (roll < 0.19 && hr > 28 && hr < 120 && !objs.some(o => o.type === 'tower')) return spawnType('tower', inView, 60);
+  // normal: weight types whose size is a good snack right now
+  const opts = NORMAL.filter(k => { const m = (TYPES[k].r[0] + TYPES[k].r[1]) / 2; return m > hr * 0.18 && m < hr * 1.7; });
+  if (phase >= 2) opts.push('basket');
+  let k = opts.length ? pick(opts) : 'sock';
+  if (Math.random() < 0.55) { // favour edible stuff
+    const ed = opts.filter(k2 => TYPES[k2].r[1] < hr * 0.95);
+    if (ed.length) k = pick(ed);
+  }
+  return spawnType(k, inView);
+}
+
+// ---------- input: relative drag so your finger never hides the hole ----------
+let drag = null;
+cv.addEventListener('pointerdown', e => {
+  if (!started) return;
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+});
+cv.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id || won) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  const k = 1.35 / cam.s;
+  hole.x += dx * k; hole.y += dy * k;
+  if (Math.abs(dx) + Math.abs(dy) > 1) { const m = Math.hypot(dx, dy); hole.lookX = dx / m; hole.lookY = dy / m; }
+});
+const endDrag = e => { if (drag && e.pointerId === drag.id) drag = null; };
+cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+// keyboard fallback for desktop
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.key] = true; });
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// ---------- feedback ----------
+function say(text, x, y, big) {
+  const gap = 30 / cam.s;
+  for (let i = 0; i < 4 && texts.some(t => Math.abs(t.y - y) < gap && Math.abs(t.x - x) < 220 / cam.s); i++) y -= gap;
+  texts.push({ text, x, y, life: 1.4, big: !!big });
+  if (texts.length > 3) texts.shift();
+}
+function burst(x, y, n, color, speed, size, kind) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2), sp = rand(0.4, 1) * speed;
+    parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(0.5, 1), max: 1, color, size: size * rand(0.6, 1.2),
+                 kind: kind || 'dot', rot: rand(0, 6), vr: rand(-6, 6) });
+  }
+}
+const banner = document.getElementById('banner');
+let bannerTimer = 0;
+function showBanner(title, sub) {
+  document.getElementById('bannerTitle').textContent = title;
+  document.getElementById('bannerSub').textContent = sub;
+  banner.classList.add('show'); clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => banner.classList.remove('show'), 3200);
+}
+function updateHud() {
+  const size = Math.round(hole.tr / 18 * 10) / 10;
+  let goal, pct;
+  if (phase === 0) { goal = `Size ${size}. Grow to face The Dishes.`; pct = (hole.tr - 18) / (60 - 18); }
+  else if (phase === 1) { goal = `Size ${size}. Swallow the sink.`; pct = hole.tr / bossR; }
+  else { goal = `Size ${size}. Swallow the laundry room.`; pct = hole.tr / bossR; }
+  document.getElementById('goalText').textContent = goal;
+  document.getElementById('fill').style.width = clamp(pct * 100, 2, 100) + '%';
+}
+
+// ---------- swallowing ----------
+function grow(o) {
+  const T = TYPES[o.type];
+  if (o.type === 'toilet') {
+    hole.tr = Math.max(16, hole.tr * 0.8); hole.squish = 1; shake = 0.5;
+    burst(hole.x, hole.y, 26, '#8fd16a', hole.r * 4, hole.r * 0.18);
+    say(pick(LINES.toilet), hole.x, hole.y - hole.r * 1.3, true); sfx.squelch();
+    updateHud(); return;
+  }
+  const eff = o.r * (T.bonus ? Math.sqrt(T.bonus) : 1);
+  const k = T.boss ? 0.45 : 0.3;
+  hole.tr = Math.sqrt(hole.tr * hole.tr + k * eff * eff);
+  eaten++; lastEat = 0;
+  burst(hole.x, hole.y, 8, '#fff', hole.r * 2.2, hole.r * 0.08);
+  sfx.gulp(Math.max(1, o.r / 10));
+  if (o.type === 'sink') {
+    phase = 2; shake = 0.6;
+    say('THE DISHES ARE DONE.', hole.x, hole.y - hole.r * 1.4, true);
+    setTimeout(() => {
+      showBanner('FINAL BOSS: THE ENTIRE LAUNDRY ROOM', 'It knows what you did with the delicates.'); sfx.boss();
+      const v = viewHalf();
+      bossR = Math.max(220, hole.tr * 2.1);
+      makeObj('laundry', hole.x + rand(-0.3, 0.3) * v.w, hole.y - Math.max(v.h * 0.9, 420), bossR); updateHud();
+    }, 1400);
+  } else if (o.type === 'laundry') {
+    winGame();
+  } else {
+    say(pick(LINES[T.lines]), o.sx, o.sy - o.r - 8);
+  }
+  updateHud();
+}
+function startSwallow(o) {
+  o.dying = 0.0001; o.sx = o.x; o.sy = o.y;
+  o.da = Math.atan2(o.y - hole.y, o.x - hole.x); o.dd = Math.hypot(o.x - hole.x, o.y - hole.y);
+  if (o.type === 'printer' || o.type === 'cabinet') burst(o.x, o.y, 12, '#ffffff', o.r * 5, o.r * 0.35, 'paper');
+  if (o.type === 'sink') burst(o.x, o.y, 16, '#f2f6ff', o.r * 4, o.r * 0.25, 'plate');
+  if (o.type === 'laundry') burst(o.x, o.y, 30, pick(SOCK_COLORS), o.r * 4, o.r * 0.15, 'sock');
+  if (o.type === 'spring') o.hop = 0;
+}
+
+// ---------- win ----------
+function winGame() {
+  won = true; phase = 3; sfx.win();
+  const secs = Math.round((performance.now() - t0) / 1000);
+  document.getElementById('winJoke').textContent = pick(WIN_JOKES);
+  document.getElementById('winStats').textContent = `${eaten} things swallowed in ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}.`;
+  setTimeout(() => document.getElementById('win').classList.remove('hidden'), 900);
+}
+
+// ---------- update ----------
+function update(dt) {
+  const t = performance.now() / 1000;
+  // keyboard
+  const kx = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);
+  const ky = (keys.ArrowDown || keys.s ? 1 : 0) - (keys.ArrowUp || keys.w ? 1 : 0);
+  if (kx || ky) { const sp = 380 / cam.s * dt; hole.x += kx * sp; hole.y += ky * sp; hole.lookX = kx; hole.lookY = ky; }
+
+  hole.r += (hole.tr - hole.r) * Math.min(1, dt * 4);
+  hole.spin += dt * 2; hole.squish = Math.max(0, hole.squish - dt * 1.5);
+  shake = Math.max(0, shake - dt);
+  lastEat += dt; pityT -= dt;
+
+  // camera
+  cam.x += (hole.x - cam.x) * Math.min(1, dt * 6);
+  cam.y += (hole.y - cam.y) * Math.min(1, dt * 6);
+  cam.s += (targetScale() - cam.s) * Math.min(1, dt * 2);
+
+  // phase triggers
+  if (phase === 0 && hole.tr >= 60) {
+    phase = 1; sfx.boss();
+    showBanner('MINI-BOSS: THE DISHES IN THE SINK', 'They have been soaking since Tuesday.');
+    const v = viewHalf();
+    bossR = Math.max(100, hole.tr * 1.8);
+    makeObj('sink', hole.x + rand(-0.3, 0.3) * v.w, hole.y - Math.max(v.h * 0.8, 260), bossR);
+    updateHud();
+  }
+
+  // spawning
+  const v = viewHalf();
+  const live = objs.filter(o => !o.dying && !TYPES[o.type].boss);
+  spawnT -= dt;
+  if (live.length < 30 && spawnT <= 0) { spawn(false); spawnT = 0.15; }
+  const edible = live.filter(o => o.r < hole.r * 0.95 && o.type !== 'toilet' &&
+    Math.abs(o.x - hole.x) < v.w * 1.6 && Math.abs(o.y - hole.y) < v.h * 1.6).length;
+  if ((edible < 4 || lastEat > 6) && pityT <= 0) { // stuck helper: rain small snacks nearby
+    for (let i = 0; i < 4; i++) {
+      const pool = NORMAL.filter(k => TYPES[k].r[1] < hole.r * 0.8);
+      const k = pool.length ? pool[pool.length - 1 - ((Math.random() * Math.min(2, pool.length)) | 0)] : 'lint';
+      spawnType(k, true, hole.r * 0.6);
+    }
+    if (lastEat > 6) say(pick(LINES.pity), hole.x, hole.y - hole.r - 30);
+    pityT = 4; lastEat = 0;
+  }
+  toiletT -= dt;
+  if (toiletT <= 0) {
+    toiletT = rand(16, 24);
+    if (hole.tr > 22 && !objs.some(o => o.type === 'toilet')) spawnType('toilet', false, 40, hole.tr * rand(0.45, 0.6));
+  }
+
+  // objects
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const o = objs[i], T = TYPES[o.type];
+    o.age += dt;
+    if (o.dying) {
+      o.dying += dt / (T.boss ? 1.1 : 0.55);
+      const p = Math.min(1, o.dying);
+      o.da += dt * (6 + p * 10); o.dd *= Math.pow(0.02, dt * 2);
+      o.x = hole.x + Math.cos(o.da) * o.dd * (1 - p);
+      o.y = hole.y + Math.sin(o.da) * o.dd * (1 - p);
+      o.rot += dt * 9;
+      if (p >= 1) { objs.splice(i, 1); grow(o); }
+      continue;
+    }
+    // cull far-away clutter
+    if (!T.boss && (Math.abs(o.x - cam.x) > v.w * 2.6 || Math.abs(o.y - cam.y) > v.h * 2.6 || o.r < hole.r * 0.08)) { objs.splice(i, 1); continue; }
+
+    const dx = o.x - hole.x, dy = o.y - hole.y, d = Math.hypot(dx, dy) || 0.001, nx = dx / d, ny = dy / d;
+    // springs flee
+    if (o.type === 'spring' && d < hole.r * 4 + 60) {
+      const f = 420 * (1 - d / (hole.r * 4 + 60)) / Math.max(0.6, cam.s);
+      o.vx += nx * f * dt * 3; o.vy += ny * f * dt * 3;
+    }
+    // bosses spit snacks
+    if (T.boss) {
+      o.emitT -= dt;
+      if (o.emitT <= 0) {
+        o.emitT = T.boss === 1 ? 1.6 : 1.3;
+        const a = rand(0, Math.PI * 2), type = T.boss === 1 ? 'plate' : (Math.random() < 0.6 ? 'basket' : 'sock');
+        let r = T.boss === 1 ? rand(10, 34) : (type === 'sock' ? rand(18, 40) : rand(34, 70));
+        r = Math.min(r, hole.r * 0.85);
+        const s = makeObj(type, o.x + Math.cos(a) * o.r * 1.05, o.y + Math.sin(a) * o.r * 1.05, r);
+        s.vx = Math.cos(a) * 220; s.vy = Math.sin(a) * 220;
+      }
+    }
+    o.x += o.vx * dt; o.y += o.vy * dt;
+    const fr = Math.pow(0.08, dt); o.vx *= fr; o.vy *= fr;
+    o.wob = Math.max(0, o.wob - dt * 2.2);
+    o.rejectCd -= dt;
+
+    const fits = o.r < hole.r * 0.95;
+    if (fits && d + o.r * 0.55 < hole.r) { startSwallow(o); continue; }
+    if (!fits && d < hole.r + o.r * 0.35) {
+      // almost fits: wobble on the rim, get spat back out
+      const close = o.r < hole.r * 1.35;
+      o.wob = 1;
+      const push = close ? 300 : 120;
+      o.vx += nx * push * dt * 8 / Math.max(0.6, cam.s) * (T.boss ? 0 : 1);
+      o.vy += ny * push * dt * 8 / Math.max(0.6, cam.s) * (T.boss ? 0 : 1);
+      if (T.boss) { hole.x -= nx * 140 * dt / Math.max(0.5, cam.s); hole.y -= ny * 140 * dt / Math.max(0.5, cam.s); }
+      if (o.rejectCd <= 0) {
+        o.rejectCd = 1.6;
+        say(T.boss ? pick(LINES.bossNo) : pick(LINES.reject), o.x, o.y - o.r - 10);
+        if (close || T.boss) sfx.boing();
+      }
+    }
+  }
+
+  // particles and text
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.life -= dt;
+    if (p.life <= 0) { parts.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; const f = Math.pow(0.15, dt); p.vx *= f; p.vy *= f; p.rot += p.vr * dt;
+  }
+  for (let i = texts.length - 1; i >= 0; i--) { texts[i].life -= dt; texts[i].y -= 28 / cam.s * dt; if (texts[i].life <= 0) texts.splice(i, 1); }
+}
+
+// ---------- drawing ----------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+function fillStroke(fill, lw) { ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = lw || 0.08; ctx.strokeStyle = '#2b2340'; ctx.stroke(); }
+function eyes(x, y, s, mad) {
+  ctx.fillStyle = '#2b2340';
+  ctx.beginPath(); ctx.arc(x - s, y, s * 0.45, 0, 7); ctx.arc(x + s, y, s * 0.45, 0, 7); ctx.fill();
+  if (mad) { ctx.lineWidth = s * 0.35; ctx.strokeStyle = '#2b2340'; ctx.beginPath();
+    ctx.moveTo(x - s * 1.6, y - s * 1.1); ctx.lineTo(x - s * 0.4, y - s * 0.6);
+    ctx.moveTo(x + s * 1.6, y - s * 1.1); ctx.lineTo(x + s * 0.4, y - s * 0.6); ctx.stroke(); }
+}
+const DRAW = {
+  lint(o) { ctx.fillStyle = '#b9b2c6'; for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.arc(Math.cos(i) * 0.45, Math.sin(i * 1.7) * 0.45, 0.5, 0, 7); ctx.fill(); } },
+  sock(o) {
+    ctx.beginPath(); ctx.moveTo(-0.45, -0.95); ctx.lineTo(0.15, -0.95); ctx.lineTo(0.15, 0.15); ctx.quadraticCurveTo(0.95, 0.25, 0.9, 0.7);
+    ctx.quadraticCurveTo(0.85, 0.98, 0.3, 0.95); ctx.lineTo(-0.2, 0.95); ctx.quadraticCurveTo(-0.5, 0.9, -0.45, 0.5); ctx.closePath();
+    fillStroke(o.color, 0.1);
+    ctx.fillStyle = '#fff'; ctx.fillRect(-0.45, -0.95, 0.6, 0.28);
+  },
+  toy(o) { rr(-0.8, -0.6, 1.6, 1.2, 0.15); fillStroke(o.color, 0.1); ctx.fillStyle = '#2b2340';
+    for (const x of [-0.4, 0.4]) { ctx.beginPath(); ctx.arc(x, -0.6, 0.22, Math.PI, 0); ctx.fill(); } },
+  plate(o) { ctx.beginPath(); ctx.arc(0, 0, 0.95, 0, 7); fillStroke('#f2f6ff', 0.08); ctx.beginPath(); ctx.arc(0, 0, 0.6, 0, 7);
+    ctx.strokeStyle = '#a9c4e8'; ctx.lineWidth = 0.08; ctx.stroke(); ctx.fillStyle = '#d6c27a'; ctx.beginPath(); ctx.arc(0.2, -0.1, 0.18, 0, 7); ctx.fill(); },
+  spring(o) {
+    const hop = Math.abs(Math.sin(o.hop + o.age * 7)) * 0.5;
+    ctx.translate(0, -hop);
+    ctx.strokeStyle = '#2b2340'; ctx.lineWidth = 0.26; ctx.lineJoin = 'round';
+    ctx.beginPath(); for (let i = 0; i <= 6; i++) ctx.lineTo(i % 2 ? 0.7 : -0.7, -0.9 + i * 0.3); ctx.stroke();
+    ctx.strokeStyle = '#cfd6e6'; ctx.lineWidth = 0.14; ctx.stroke();
+    ctx.fillStyle = '#ffd23f'; rr(-0.85, 0.8, 1.7, 0.25, 0.1); ctx.fill();
+  },
+  computer(o) {
+    rr(-1, -0.85, 2, 1.35, 0.12); fillStroke('#ece8f5', 0.07);
+    rr(-0.85, -0.72, 1.7, 1.05, 0.06); ctx.fillStyle = '#5cc8ff'; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 0.32px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('99+', 0, -0.1);
+    ctx.fillStyle = '#2b2340'; ctx.fillRect(-0.12, 0.5, 0.24, 0.25); rr(-0.5, 0.72, 1, 0.16, 0.06); ctx.fill();
+  },
+  scanner(o) {
+    rr(-1, -0.45, 2, 0.95, 0.12); fillStroke('#c9cfe0', 0.06);
+    rr(-1, -0.6, 2, 0.3, 0.1); fillStroke('#9aa3bb', 0.06);
+    ctx.fillStyle = '#7be08a'; ctx.beginPath(); ctx.arc(0.75, 0.2, 0.08, 0, 7); ctx.fill();
+    ctx.fillStyle = '#2b2340'; ctx.fillRect(-0.7, 0.1, 0.9, 0.06);
+  },
+  printer(o) {
+    ctx.fillStyle = '#fff'; ctx.fillRect(-0.5, -1, 1, 0.5); ctx.strokeStyle = '#2b2340'; ctx.lineWidth = 0.05; ctx.strokeRect(-0.5, -1, 1, 0.5);
+    rr(-1, -0.6, 2, 1.25, 0.14); fillStroke('#e6e1ee', 0.06);
+    ctx.fillStyle = '#2b2340'; ctx.fillRect(-0.65, 0.2, 1.3, 0.1);
+    ctx.fillStyle = '#ff9f5c'; ctx.beginPath(); ctx.arc(0.7, -0.3, 0.08, 0, 7); ctx.fill();
+    ctx.fillStyle = '#2b2340'; ctx.font = 'bold 0.28px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('MFP', -0.35, -0.15);
+    ctx.fillStyle = '#fff'; ctx.fillRect(-0.5, 0.3, 1, 0.3 + Math.sin(o.age * 3) * 0.05);
+  },
+  cabinet(o) {
+    rr(-0.7, -1, 1.4, 2, 0.08); fillStroke('#a3b8a0', 0.05);
+    for (let i = 0; i < 3; i++) { rr(-0.6, -0.9 + i * 0.63, 1.2, 0.55, 0.05); fillStroke('#b8ccb4', 0.04); ctx.fillStyle = '#2b2340'; ctx.fillRect(-0.15, -0.66 + i * 0.63, 0.3, 0.06); }
+  },
+  basket(o) {
+    ctx.fillStyle = '#ff7aa8'; ctx.beginPath(); ctx.arc(-0.3, -0.35, 0.45, 0, 7); ctx.fill();
+    ctx.fillStyle = '#5cc8ff'; ctx.beginPath(); ctx.arc(0.35, -0.4, 0.4, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-0.95, -0.25); ctx.lineTo(0.95, -0.25); ctx.lineTo(0.75, 0.9); ctx.lineTo(-0.75, 0.9); ctx.closePath();
+    fillStroke('#e8c17a', 0.06); ctx.strokeStyle = '#b98b3e'; ctx.lineWidth = 0.05;
+    for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.moveTo(-0.85, 0.05 + i * 0.22); ctx.lineTo(0.85, 0.05 + i * 0.22); ctx.stroke(); }
+  },
+  tower(o) {
+    const cols = ['#ff7aa8', '#ffd23f', '#5cc8ff', '#7be08a', '#b28dff'];
+    for (let i = 0; i < 8; i++) { rr(-0.42 + (i % 2) * 0.06, 0.95 - (i + 1) * 0.24, 0.8, 0.22, 0.04); fillStroke(cols[i % 5], 0.04); }
+    ctx.fillStyle = '#2b2340'; ctx.font = 'bold 0.2px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('★', 0, -1.0);
+  },
+  shape(o) {
+    ctx.beginPath();
+    if (o.shape === 0) { for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, rad = i % 2 ? 0.45 : 1; ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad); } }
+    else if (o.shape === 1) { for (let i = 0; i < 3; i++) { const a = i * 2.094 - Math.PI / 2; ctx.lineTo(Math.cos(a), Math.sin(a)); } }
+    else { for (let i = 0; i < 6; i++) { const a = i * 1.047; ctx.lineTo(Math.cos(a), Math.sin(a)); } }
+    ctx.closePath(); fillStroke(o.color, 0.07); eyes(0, 0, 0.12, true);
+  },
+  toilet(o) {
+    rr(-0.55, -0.95, 1.1, 0.55, 0.12); fillStroke('#fff', 0.07);
+    ctx.beginPath(); ctx.ellipse(0, 0.15, 0.85, 0.65, 0, 0, 7); fillStroke('#fff', 0.07);
+    ctx.beginPath(); ctx.ellipse(0, 0.15, 0.55, 0.38, 0, 0, 7); ctx.fillStyle = '#8fd16a'; ctx.fill();
+    ctx.strokeStyle = '#2b2340'; ctx.lineWidth = 0.07; ctx.beginPath(); ctx.moveTo(0.3, -0.95); ctx.quadraticCurveTo(0.6, -1.25, 0.45, -1.45); ctx.stroke();
+    const fl = 0.12 + Math.abs(Math.sin(o.age * 14)) * 0.1; ctx.fillStyle = '#ffb13b'; ctx.beginPath(); ctx.arc(0.45, -1.45, fl, 0, 7); ctx.fill();
+    eyes(0, -0.68, 0.09, true);
+  },
+  sink(o) {
+    rr(-1, -0.55, 2, 1.25, 0.12); fillStroke('#c7b299', 0.04);
+    ctx.beginPath(); ctx.ellipse(0, 0.08, 0.72, 0.45, 0, 0, 7); fillStroke('#cfe3f2', 0.035);
+    for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.ellipse(-0.3 + (i % 3) * 0.3, 0.12 - i * 0.07 + Math.sin(o.age * 3 + i) * 0.015, 0.28, 0.11, 0, 0, 7); fillStroke(i % 2 ? '#fff' : '#f2e6ff', 0.025); }
+    ctx.strokeStyle = '#2b2340'; ctx.lineWidth = 0.06; ctx.beginPath(); ctx.moveTo(0, -0.55); ctx.lineTo(0, -0.8); ctx.lineTo(0.3, -0.8); ctx.stroke();
+    ctx.fillStyle = '#d6c27a'; ctx.beginPath(); ctx.arc(0.35, 0.0, 0.07, 0, 7); ctx.arc(-0.25, 0.25, 0.05, 0, 7); ctx.fill();
+    eyes(0, -0.32, 0.05, true);
+    ctx.fillStyle = '#2b2340'; ctx.font = 'bold 0.14px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('SOAKING SINCE TUESDAY', 0, 0.62);
+  },
+  laundry(o) {
+    rr(-1, -0.8, 2, 1.6, 0.1); fillStroke('#bfe6f2', 0.025);
+    ctx.fillStyle = '#9fd0de'; ctx.fillRect(-1, 0.35, 2, 0.45);
+    for (const x of [-0.5, 0.15]) {
+      rr(x - 0.3, -0.35, 0.6, 0.75, 0.06); fillStroke('#fff', 0.025);
+      ctx.beginPath(); ctx.arc(x, 0.08, 0.2, 0, 7); fillStroke('#5cc8ff', 0.025);
+      ctx.save(); ctx.beginPath(); ctx.arc(x, 0.08, 0.18, 0, 7); ctx.clip();
+      ctx.fillStyle = '#ff7aa8'; ctx.beginPath(); ctx.arc(x + Math.cos(o.age * 4) * 0.08, 0.12 + Math.sin(o.age * 4) * 0.08, 0.08, 0, 7); ctx.fill(); ctx.restore();
+      eyes(x, -0.2, 0.03, true);
+    }
+    // the pile
+    const cols = SOCK_COLORS;
+    for (let i = 0; i < 9; i++) { ctx.fillStyle = cols[i % 6]; ctx.beginPath(); ctx.arc(0.65 + Math.cos(i * 2.1) * 0.15, 0.3 - i * 0.04 + Math.sin(i) * 0.07, 0.12, 0, 7); ctx.fill(); }
+    ctx.fillStyle = '#2b2340'; ctx.font = 'bold 0.16px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('LAUNDRY', 0, -0.55);
+  },
+};
+
+function drawFloor() {
+  const v = viewHalf();
+  let tile = 60; while (tile * cam.s < 30) tile *= 2;
+  const x0 = Math.floor((cam.x - v.w) / tile) * tile, y0 = Math.floor((cam.y - v.h) / tile) * tile;
+  ctx.fillStyle = '#f6e7c8'; ctx.fillRect(cam.x - v.w - 2, cam.y - v.h - 2, v.w * 2 + 4, v.h * 2 + 4);
+  ctx.fillStyle = '#efdcb6';
+  for (let x = x0; x < cam.x + v.w; x += tile) for (let y = y0; y < cam.y + v.h; y += tile)
+    if (((x / tile + y / tile) & 1) === 0) ctx.fillRect(x, y, tile, tile);
+}
+function drawObj(o) {
+  ctx.save();
+  ctx.translate(o.x, o.y);
+  const wob = o.wob && !reduceMotion ? Math.sin(o.age * 40) * 0.12 * o.wob : 0;
+  ctx.rotate(o.rot + wob);
+  let s = o.r;
+  if (o.dying) s *= Math.max(0.02, 1 - Math.min(1, o.dying));
+  ctx.scale(s, s);
+  if (!o.dying) { ctx.fillStyle = 'rgba(43,35,64,.10)'; ctx.beginPath(); ctx.ellipse(0.1, 0.95, 0.9, 0.2, 0, 0, 7); ctx.fill(); }
+  DRAW[o.type](o);
+  ctx.restore();
+}
+function drawHole() {
+  const r = hole.r * (1 + Math.sin(hole.squish * 20) * 0.1 * hole.squish);
+  ctx.save(); ctx.translate(hole.x, hole.y);
+  const g = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.25);
+  g.addColorStop(0, '#0b0716'); g.addColorStop(0.75, '#1d1438'); g.addColorStop(0.8, '#7a5cff'); g.addColorStop(1, 'rgba(122,92,255,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r * 1.25, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(178,141,255,.35)'; ctx.lineWidth = r * 0.05;
+  for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(0, 0, r * (0.35 + i * 0.18), hole.spin * (1 + i * 0.3) + i, hole.spin * (1 + i * 0.3) + i + 2.2); ctx.stroke(); }
+  ctx.restore();
+}
+function drawHoleEyes() {
+  const r = hole.r, lx = hole.lookX * r * 0.08, ly = hole.lookY * r * 0.08;
+  ctx.save(); ctx.translate(hole.x, hole.y - r * 0.15);
+  for (const sx of [-1, 1]) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(sx * r * 0.25, 0, r * 0.14, 0, 7); ctx.fill();
+    ctx.fillStyle = '#0b0716'; ctx.beginPath(); ctx.arc(sx * r * 0.25 + lx, ly, r * 0.07, 0, 7); ctx.fill();
+  }
+  if (hole.squish > 0) { ctx.strokeStyle = '#8fd16a'; ctx.lineWidth = r * 0.06; ctx.beginPath(); ctx.arc(0, r * 0.35, r * 0.15, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); }
+  ctx.restore();
+}
+function drawParts() {
+  for (const p of parts) {
+    ctx.globalAlpha = clamp(p.life / 0.5, 0, 1);
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+    if (p.kind === 'paper') { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#2b2340'; ctx.lineWidth = p.size * 0.06; ctx.fillRect(-p.size * 0.4, -p.size * 0.5, p.size * 0.8, p.size); ctx.strokeRect(-p.size * 0.4, -p.size * 0.5, p.size * 0.8, p.size); }
+    else if (p.kind === 'plate') { ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(0, 0, p.size * 0.5, 0, 7); ctx.fill(); ctx.strokeStyle = '#a9c4e8'; ctx.lineWidth = p.size * 0.08; ctx.stroke(); }
+    else { ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(0, 0, p.size * 0.5, 0, 7); ctx.fill(); }
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTexts() {
+  ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+  for (const t of texts) {
+    const sx = (t.x - cam.x) * cam.s + W / 2, sy = (t.y - cam.y) * cam.s + H / 2;
+    const size = t.big ? 26 : 18;
+    ctx.font = `800 ${size}px "Trebuchet MS", system-ui, sans-serif`;
+    ctx.globalAlpha = clamp(t.life / 0.4, 0, 1);
+    const x = clamp(sx, 90, W - 90), y = clamp(sy, 90, H - 40);
+    ctx.lineWidth = 5; ctx.strokeStyle = '#fff'; ctx.strokeText(t.text, x, y);
+    ctx.fillStyle = '#2b2340'; ctx.fillText(t.text, x, y);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawBossArrows() {
+  for (const o of objs) {
+    if (!TYPES[o.type].boss || o.dying) continue;
+    const sx = (o.x - cam.x) * cam.s + W / 2, sy = (o.y - cam.y) * cam.s + H / 2, m = o.r * cam.s;
+    if (sx > -m && sx < W + m && sy > -m && sy < H + m) continue;
+    const a = Math.atan2(sy - H / 2, sx - W / 2);
+    const ex = clamp(W / 2 + Math.cos(a) * W, 30, W - 30), ey = clamp(H / 2 + Math.sin(a) * H, 90, H - 30);
+    ctx.save(); ctx.translate(ex, ey); ctx.rotate(a);
+    ctx.fillStyle = '#7a5cff'; ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -12); ctx.lineTo(-10, 12); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#2b2340'; ctx.font = '800 13px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(o.type === 'sink' ? 'THE DISHES' : 'LAUNDRY ROOM', clamp(ex, 60, W - 60), ey + (ey > H / 2 ? -22 : 28));
+  }
+}
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const sh = shake > 0 && !reduceMotion ? shake * 10 : 0;
+  ctx.save();
+  ctx.translate(W / 2 + rand(-sh, sh), H / 2 + rand(-sh, sh));
+  ctx.scale(cam.s, cam.s);
+  ctx.translate(-cam.x, -cam.y);
+  drawFloor();
+  drawHole();
+  // swallowed things are clipped inside the hole
+  ctx.save(); ctx.beginPath(); ctx.arc(hole.x, hole.y, hole.r, 0, 7); ctx.clip();
+  for (const o of objs) if (o.dying) drawObj(o);
+  ctx.restore();
+  const vis = objs.filter(o => !o.dying).sort((a, b) => a.y - b.y);
+  for (const o of vis) drawObj(o);
+  drawHoleEyes();
+  drawParts();
+  ctx.restore();
+  drawTexts();
+  drawBossArrows();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (started && !won) update(dt);
+  else if (won) { // keep particles drifting on the win screen
+    for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt * 0.3; }
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+function begin() {
+  document.getElementById('start').classList.add('hidden');
+  document.getElementById('win').classList.add('hidden');
+  reset(); started = true; last = performance.now();
+  say('Drag anywhere to move', hole.x, hole.y - 60, true);
+}
+document.getElementById('startBtn').addEventListener('click', begin);
+document.getElementById('start').addEventListener('pointerdown', e => { if (e.target.id === 'start') begin(); });
+document.getElementById('againBtn').addEventListener('click', begin);
+
+started = false; reset();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
