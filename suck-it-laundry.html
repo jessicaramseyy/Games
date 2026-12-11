@@ -321,18 +321,19 @@ const LINE_LINES = ['Pair-fect.', 'Matched set. Somehow.', 'Laundry, but satisfy
 const SCATTER_LINES = ['Socks everywhere. Classic.', 'And now they are under the couch.', 'That is how you lose one.'];
 function spawnLine() {
   const v = viewHalf(), n = 7 + ((Math.random() * 4) | 0), r = Math.max(7, hole.tr * 0.32), gap = r * 2.3;
-  const a = rand(0, Math.PI * 2), dist = Math.min(v.w, v.h) * 0.55;
-  const cx = hole.x + Math.cos(a) * dist, cy = hole.y + Math.sin(a) * dist;
-  const dir = a + Math.PI / 2 + rand(-0.5, 0.5), dx = Math.cos(dir), dy = Math.sin(dir);
+  // vertical line, off to the left or right of the hole, so you sweep it up or down
+  const side = Math.random() < 0.5 ? -1 : 1;
+  const cx = hole.x + side * v.w * rand(0.45, 0.65), cy = hole.y + rand(-0.15, 0.15) * v.h;
+  const dir = Math.PI / 2, dx = 0, dy = 1;
   const L = { id: ++lineId, n, lo: 0, hi: n - 1, step: 0, chain: 0, started: false, lastT: 0, socks: [] };
   const color = pick(SOCK_COLORS);
   for (let i = 0; i < n; i++) {
     const t = (i - (n - 1) / 2) * gap;
     const o = makeObj('sock', cx + dx * t, cy + dy * t, r);
-    o.line = L.id; o.idx = i; o.rot = dir; o.color = color; L.socks.push(o);
+    o.line = L.id; o.idx = i; o.rot = 0; o.color = color; L.socks.push(o);
   }
   lines[L.id] = L;
-  say('A line of socks! Sweep it end to end.', cx, cy - r * 3);
+  say('Sock line! Sweep it top to bottom.', hole.x, hole.y - hole.r * 2.5);
 }
 function lineEat(o) {
   const L = lines[o.line]; o.line = null;
