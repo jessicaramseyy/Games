@@ -166,12 +166,12 @@ const SOCK_COLORS = ['#ff7aa8', '#5cc8ff', '#ffd23f', '#7be08a', '#b28dff', '#ff
 const SHAPE_COLORS = ['#b28dff', '#ff7aa8', '#5cc8ff', '#ffb13b'];
 
 // ---------- state ----------
-let bossR = 90, hole, cam, objs, parts, texts, phase, started, won, t0, eaten, lastEat, shake, spawnT, toiletT, pityT, bossSpawnT;
+let bossR = 90, lines = {}, lineId = 0, lineT = 6, hole, cam, objs, parts, texts, phase, started, won, t0, eaten, lastEat, shake, spawnT, toiletT, pityT, bossSpawnT;
 function reset() {
   hole = { x: 0, y: 0, r: 18, tr: 18, vx: 0, vy: 0, lookX: 0, lookY: 1, spin: 0, squish: 0 };
   cam = { x: 0, y: 0, s: 1 };
   cam.s = targetScale();
-  objs = []; parts = []; texts = [];
+  objs = []; parts = []; texts = []; lines = {}; lineT = 6;
   phase = 0; // 0 = early, 1 = sink present, 2 = sink eaten, final present, 3 = won
   won = false; eaten = 0; lastEat = 0; shake = 0; spawnT = 0; toiletT = 12; pityT = 0; bossSpawnT = 0;
   t0 = performance.now();
@@ -316,7 +316,80 @@ function grow(o) {
   }
   updateHud();
 }
+// ---------- sock lines ----------
+const LINE_LINES = ['Pair-fect.', 'Matched set. Somehow.', 'Laundry, but satisfying.', 'The sock drawer weeps with joy.'];
+const SCATTER_LINES = ['Socks everywhere. Classic.', 'And now they are under the couch.', 'That is how you lose one.'];
+function spawnLine() {
+  const v = viewHalf(), n = 7 + ((Math.random() * 4) | 0), r = Math.max(7, hole.tr * 0.32), gap = r * 2.3;
+  const a = rand(0, Math.PI * 2), dist = Math.min(v.w, v.h) * 0.55;
+  const cx = hole.x + Math.cos(a) * dist, cy = hole.y + Math.sin(a) * dist;
+  const dir = a + Math.PI / 2 + rand(-0.5, 0.5), dx = Math.cos(dir), dy = Math.sin(dir);
+  const L = { id: ++lineId, n, lo: 0, hi: n - 1, step: 0, chain: 0, started: false, lastT: 0, socks: [] };
+  const color = pick(SOCK_COLORS);
+  for (let i = 0; i < n; i++) {
+    const t = (i - (n - 1) / 2) * gap;
+    const o = makeObj('sock', cx + dx * t, cy + dy * t, r);
+    o.line = L.id; o.idx = i; o.rot = dir; o.color = color; L.socks.push(o);
+  }
+  lines[L.id] = L;
+  say('A line of socks! Sweep it end to end.', cx, cy - r * 3);
+}
+function lineEat(o) {
+  const L = lines[o.line]; o.line = null;
+  if (!L) return;
+  // fast swipes can cover two socks in one frame: if every sock between the end and this one
+  // is also inside the hole, eat those first, in order
+  const near = q => !q.dying && q.line != null && q.r * looks(q) < hole.r && Math.hypot(q.x - hole.x, q.y - hole.y) < hole.r * 1.15;
+  const fill = (from, to, st) => { for (let i = from; i !== to; i += st) if (!near(L.socks[i])) return false; return true; };
+  if (L.step >= 0 && o.idx > L.lo && fill(L.lo, o.idx, 1)) { for (let i = L.lo; i < o.idx; i++) startSwallow(L.socks[i]); if (!lines[L.id]) return; }
+  else if (L.step <= 0 && o.idx < L.hi && fill(L.hi, o.idx, -1)) { for (let i = L.hi; i > o.idx; i--) startSwallow(L.socks[i]); if (!lines[L.id]) return; }
+  const okLo = o.idx === L.lo && L.step >= 0, okHi = o.idx === L.hi && L.step <= 0;
+  if (!(okLo || okHi)) { scatterLine(L, pick(SCATTER_LINES)); return; }
+  if (!L.started) { L.started = true; L.step = okLo ? 1 : -1; }
+  if (L.step > 0) L.lo++; else L.hi--;
+  L.chain++; L.lastT = 0;
+  if (!muted && actx) tone(420 + L.chain * 70, 600 + L.chain * 90, 0.12, 'triangle', 0.1);
+  if (L.chain === L.n) {
+    delete lines[L.id];
+    hole.tr *= 1.08; updateHud();
+    burst(hole.x, hole.y, 22, pick(SOCK_COLORS), hole.r * 3, hole.r * 0.14, 'sock');
+    say(`PERFECT LINE! ${pick(LINE_LINES)}`, hole.x, hole.y - hole.r * 1.4, true);
+  } else if (L.chain >= 2) {
+    say(`x${L.chain}`, o.x, o.y - o.r - 6);
+  }
+}
+function scatterLine(L, msg) {
+  delete lines[L.id];
+  let mx = 0, my = 0, k = 0;
+  for (const o of L.socks) {
+    if (o.dying || !objs.includes(o)) continue;
+    o.line = null; mx += o.x; my += o.y; k++;
+    const a = rand(0, Math.PI * 2), sp = rand(500, 900) / Math.max(0.5, cam.s);
+    o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp; o.wob = 1; o.rot = rand(-3, 3);
+  }
+  if (k) { say(msg, mx / k, my / k - 30 / cam.s); sfx.boing(); shake = Math.max(shake, 0.2); }
+}
+function drawLines() {
+  ctx.save();
+  for (const id in lines) {
+    const L = lines[id], a = L.socks[L.lo], b = L.socks[L.hi];
+    if (!a || !b || L.lo > L.hi) continue;
+    ctx.strokeStyle = 'rgba(122,92,255,.45)'; ctx.lineWidth = a.r * 0.35; ctx.lineCap = 'round';
+    ctx.setLineDash([a.r * 0.5, a.r * 0.7]);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    // arrows on both ends to say "start here"
+    ctx.setLineDash([]); ctx.fillStyle = 'rgba(122,92,255,.8)';
+    for (const [p, q] of [[a, b], [b, a]]) {
+      if (L.started && ((L.step > 0 && p === b) || (L.step < 0 && p === a))) continue;
+      const ang = Math.atan2(q.y - p.y, q.x - p.x), ex = p.x - Math.cos(ang) * p.r * 1.8, ey = p.y - Math.sin(ang) * p.r * 1.8;
+      ctx.save(); ctx.translate(ex, ey); ctx.rotate(ang); ctx.beginPath();
+      ctx.moveTo(p.r * 0.6, 0); ctx.lineTo(-p.r * 0.4, -p.r * 0.5); ctx.lineTo(-p.r * 0.4, p.r * 0.5); ctx.closePath(); ctx.fill(); ctx.restore();
+    }
+  }
+  ctx.restore();
+}
 function startSwallow(o) {
+  if (o.line != null) lineEat(o);
   o.dying = 0.0001; o.sx = o.x; o.sy = o.y;
   o.da = Math.atan2(o.y - hole.y, o.x - hole.x); o.dd = Math.hypot(o.x - hole.x, o.y - hole.y);
   if (o.type === 'printer' || o.type === 'cabinet') burst(o.x, o.y, 12, '#ffffff', o.r * 5, o.r * 0.35, 'paper');
@@ -378,6 +451,13 @@ function update(dt) {
     if (lastEat > 6) say(pick(LINES.pity), hole.x, hole.y - hole.r - 30);
     pityT = 4; lastEat = 0;
   }
+  // sock lines: sweep them in order for a combo, or they scatter
+  lineT -= dt;
+  if (lineT <= 0) { lineT = rand(12, 18); if (hole.tr < 170 && !Object.keys(lines).length) spawnLine(); }
+  for (const id in lines) {
+    const L = lines[id];
+    if (L.started) { L.lastT += dt; if (L.lastT > 1.1) scatterLine(L, 'Too slow. Socks everywhere.'); }
+  }
   toiletT -= dt;
   if (toiletT <= 0) {
     toiletT = rand(16, 24);
@@ -399,7 +479,7 @@ function update(dt) {
       continue;
     }
     // cull far-away clutter
-    if (!T.boss && (Math.abs(o.x - cam.x) > v.w * 2.6 || Math.abs(o.y - cam.y) > v.h * 2.6 || o.r < hole.r * 0.08)) { objs.splice(i, 1); continue; }
+    if (!T.boss && o.line == null && (Math.abs(o.x - cam.x) > v.w * 2.6 || Math.abs(o.y - cam.y) > v.h * 2.6 || o.r < hole.r * 0.08)) { objs.splice(i, 1); continue; }
 
     const dx = o.x - hole.x, dy = o.y - hole.y, d = Math.hypot(dx, dy) || 0.001, nx = dx / d, ny = dy / d;
     // springs flee
@@ -648,6 +728,7 @@ function render() {
   ctx.translate(-cam.x, -cam.y);
   drawFloor();
   drawHole();
+  drawLines();
   // swallowed things are clipped inside the hole
   ctx.save(); ctx.beginPath(); ctx.arc(hole.x, hole.y, hole.r, 0, 7); ctx.clip();
   for (const o of objs) if (o.dying) drawObj(o);
